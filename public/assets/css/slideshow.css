@@ -1,0 +1,275 @@
+/*
+  The slideshow display (S2, S3, F1 to F4).
+  A circular gallery: one sharp photo in the centre, a smaller blurred photo on each side along a
+  curve. Built with CSS 3D transforms and plain JavaScript. No WebGL, no animation library.
+  Three effects levels (F1): full (blur + soft background), reduced (smaller blur, plain
+  background), light (no blur, side cards only dimmed). The level is set by [data-effects] on #stage.
+*/
+
+html, body.slideshow-body {
+  margin: 0;
+  height: 100%;
+  background: #000;
+  overflow: hidden;
+  cursor: none;
+}
+
+.stage {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #000;
+  perspective: 1800px;
+}
+
+/* A softly blurred copy of the current photo fills the empty space behind the gallery (S3). */
+.bg-blur {
+  position: absolute;
+  inset: -5%;
+  background-size: cover;
+  background-position: center;
+  filter: blur(60px) brightness(0.45) saturate(1.1);
+  transform: scale(1.1);
+  transition: background-image 0.6s ease;
+}
+
+.stage[data-effects="reduced"] .bg-blur,
+.stage[data-effects="light"] .bg-blur {
+  display: none;
+}
+
+.gallery {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-style: preserve-3d;
+}
+
+.gcard {
+  position: absolute;
+  width: min(62vw, 72vh);
+  height: min(62vw, 72vh);
+  max-width: 1100px;
+  max-height: 760px;
+  border-radius: 20px;
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-color: rgba(255, 255, 255, 0.04);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+  transition: transform 1s ease, opacity 1s ease, filter 1s ease;
+  opacity: 0;
+  transform: translate3d(0, 0, -600px) scale(0.6);
+}
+
+/* Centre card: sharp, full size, in front. */
+.gcard[data-pos="0"] {
+  opacity: 1;
+  filter: none;
+  transform: translate3d(0, 0, 0) scale(1);
+  z-index: 5;
+}
+
+/* Side cards: smaller, blurred, pushed back along the curve (S2). */
+.gcard[data-pos="-1"] {
+  opacity: 0.55;
+  filter: blur(6px) brightness(0.6);
+  transform: translate3d(-46vw, 1vh, -420px) rotateY(28deg) scale(0.62);
+  z-index: 3;
+}
+
+.gcard[data-pos="1"] {
+  opacity: 0.55;
+  filter: blur(6px) brightness(0.6);
+  transform: translate3d(46vw, 1vh, -420px) rotateY(-28deg) scale(0.62);
+  z-index: 3;
+}
+
+.gcard[data-pos="-2"] {
+  opacity: 0.22;
+  filter: blur(10px) brightness(0.45);
+  transform: translate3d(-72vw, 2vh, -900px) rotateY(34deg) scale(0.4);
+  z-index: 1;
+}
+
+.gcard[data-pos="2"] {
+  opacity: 0.22;
+  filter: blur(10px) brightness(0.45);
+  transform: translate3d(72vw, 2vh, -900px) rotateY(-34deg) scale(0.4);
+  z-index: 1;
+}
+
+/* Reduced effects (F1): smaller blur, no moving background. */
+.stage[data-effects="reduced"] .gcard[data-pos="-1"],
+.stage[data-effects="reduced"] .gcard[data-pos="1"] {
+  filter: blur(2px) brightness(0.7);
+}
+.stage[data-effects="reduced"] .gcard[data-pos="-2"],
+.stage[data-effects="reduced"] .gcard[data-pos="2"] {
+  filter: blur(3px) brightness(0.55);
+}
+
+/* Light effects (F1): no blur at all, side cards only dimmed and smaller. */
+.stage[data-effects="light"] .gcard {
+  transition: transform 0.5s ease, opacity 0.5s ease;
+}
+.stage[data-effects="light"] .gcard[data-pos="-1"],
+.stage[data-effects="light"] .gcard[data-pos="1"] {
+  filter: none;
+  opacity: 0.7;
+}
+.stage[data-effects="light"] .gcard[data-pos="-2"],
+.stage[data-effects="light"] .gcard[data-pos="2"] {
+  filter: none;
+  opacity: 0.35;
+}
+
+/* A name card showing up as a side card (mode B, about to play or just played). */
+.gcard.is-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  text-align: center;
+  background: rgba(139, 108, 255, 0.22);
+  font-weight: 700;
+  font-size: clamp(1rem, 2.4vw, 2rem);
+  color: #f1f3f9;
+}
+
+/* A name card (mode B, S6) fills the centre instead of a photo. */
+.namecard {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2rem;
+  z-index: 6;
+  background: radial-gradient(900px 600px at 50% 50%, rgba(139, 108, 255, 0.28), transparent 70%), #05050a;
+}
+
+.namecard span {
+  font-size: clamp(2.5rem, 8vw, 7rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #f1f3f9;
+}
+
+/* The display name under the centre photo (mode C, S7) or a "just uploaded" highlight (S8). */
+.caption {
+  position: absolute;
+  left: 50%;
+  bottom: 6%;
+  transform: translateX(-50%);
+  z-index: 7;
+  padding: 0.6rem 1.4rem;
+  border-radius: 999px;
+  background: rgba(10, 10, 16, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  color: #f1f3f9;
+  font-size: clamp(1rem, 2vw, 1.5rem);
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.caption .badge-new {
+  background: #8b6cff;
+  color: #0b0c12;
+  font-size: 0.7em;
+  font-weight: 700;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.empty-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem;
+  text-align: center;
+  z-index: 8;
+  background: #05050a;
+  padding: 2rem;
+}
+
+.empty-title {
+  font-size: clamp(1.6rem, 4vw, 3rem);
+  font-weight: 700;
+  margin: 0;
+}
+
+.empty-sub {
+  color: #a9afc0;
+  margin: 0 0 0.5rem;
+  font-size: clamp(1rem, 2vw, 1.3rem);
+}
+
+.empty-qr {
+  width: min(32vw, 280px);
+  height: auto;
+  background: #fff;
+  padding: 1rem;
+  border-radius: 16px;
+}
+
+/* A small QR code stays in a corner the whole time (S11), except while the empty state is shown. */
+.corner-qr {
+  position: absolute;
+  right: 2.2vw;
+  bottom: 2.2vw;
+  z-index: 9;
+  width: min(9vw, 110px);
+  background: rgba(255, 255, 255, 0.92);
+  padding: 0.5rem;
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.corner-qr img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* A browser rule: fullscreen needs one user gesture (S12). */
+.start-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  background: rgba(5, 5, 10, 0.92);
+  color: #f1f3f9;
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.start-overlay.hidden {
+  display: none;
+}
+
+.start-title {
+  font-size: clamp(1.4rem, 3.4vw, 2.2rem);
+  font-weight: 700;
+}
+
+.start-sub {
+  color: #a9afc0;
+  font-size: clamp(0.9rem, 1.6vw, 1.1rem);
+}
