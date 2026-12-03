@@ -3,11 +3,6 @@
 .env.*
 !.env.example
 
-# Uploaded photos (keep the protection files that will live in this folder)
-public/uploads/*
-!public/uploads/.htaccess
-!public/uploads/.gitkeep
-
 # Logs and test output
 *.log
 logs/

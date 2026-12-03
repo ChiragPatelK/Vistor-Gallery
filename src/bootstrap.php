@@ -2,43 +2,41 @@
 declare(strict_types=1);
 
 /**
- * Loaded first by every page in public/.
- * It loads the code, checks the configuration, connects to the database and starts the session.
- * After it runs, the page can use $config, $rules and $pdo.
+ * Bootstrap loaded by every public/ entrypoint.
+ * Initializes config, PDO connection, security headers, and session.
  */
 
+require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/helpers.php';
-require_once __DIR__ . '/db.php';
-require_once __DIR__ . '/settings.php';
-require_once __DIR__ . '/visitors.php';
-require_once __DIR__ . '/images.php';
-require_once __DIR__ . '/deletion.php';
-require_once __DIR__ . '/uploads.php';
-require_once __DIR__ . '/layout.php';
-require_once __DIR__ . '/admin.php';
-require_once __DIR__ . '/admin_layout.php';
-require_once __DIR__ . '/cleanup.php';
+require_once __DIR__ . '/Db.php';
+require_once __DIR__ . '/Csrf.php';
+require_once __DIR__ . '/Storage.php';
+require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/Qr.php';
+require_once __DIR__ . '/Auth.php';
+require_once __DIR__ . '/Events.php';
+require_once __DIR__ . '/Photos.php';
+require_once __DIR__ . '/Consent.php';
+require_once __DIR__ . '/Uploads.php';
+require_once __DIR__ . '/Slideshow.php';
 
-header('X-Content-Type-Options: nosniff');
-header('X-Frame-Options: SAMEORIGIN');
-header('Referrer-Policy: same-origin');
+if (PHP_SAPI !== 'cli') {
+    send_security_headers();
+}
 
 try {
     $config = app_config();
-    $rules = $config['rules'];
-    $pdo = db();
+    $pdo = Db::pdo();
 } catch (Throwable $setupError) {
+    error_log('App setup error: ' . $setupError->getMessage());
     http_response_code(500);
     header('Content-Type: text/html; charset=utf-8');
-    echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Setup problem</title></head>';
-    echo '<body style="font-family: sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem;">';
-    echo '<h1>Setup problem</h1><p>The app is not set up correctly yet.</p>';
-    echo '<pre style="white-space: pre-wrap;">' . e($setupError->getMessage()) . '</pre>';
-    echo '<p>See the Setup section of the README.</p></body></html>';
+    echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Setup required</title></head>';
+    echo '<body><h1>Setup required</h1><p>The application is not configured yet or cannot reach MySQL.</p>';
+    echo '<p>Check your <code>.env</code> file and run <code>php bin/install.php</code>.</p></body></html>';
     exit;
 }
 
-// The slideshow pages and its poll endpoint define SKIP_SESSION because they never use a session.
-if (!defined('SKIP_SESSION')) {
+if (PHP_SAPI !== 'cli' && !defined('SKIP_SESSION')) {
     start_app_session();
 }

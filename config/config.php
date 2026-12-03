@@ -1,150 +1,121 @@
 <?php
 declare(strict_types=1);
 
-require_once __DIR__ . '/env.php';
-
 /**
- * Absolute path of the project folder (the folder that holds config/, src/ and public/).
+ * Loads .env, validates required configuration, and configures error logging.
  */
+
+require_once __DIR__ . '/constants.php';
+
 function app_root(): string
 {
     return dirname(__DIR__);
 }
 
-/**
- * The fixed rules from ASSUMPTIONS.md and ARCHITECTURE.md.
- * These are not admin settings and are not stored in the database.
- */
-function fixed_rules(): array
+function parse_env(string $text): array
 {
-    return [
-        // Visitors (V6, V7)
-        'name_min_length' => 2,
-        'name_max_length' => 30,
-        'pin_length' => 4,
-        'pin_max_failed_attempts' => 5,
-        'pin_lock_seconds' => 600,
-
-        // Uploads (P1, P3, P4, P7)
-        'max_file_bytes' => 5 * 1024 * 1024,
-        'max_files_per_upload' => 5,
-        'max_photos_per_visitor' => 15,
-        'upload_cooldown_seconds' => 600,
-        'allowed_mime_types' => ['image/jpeg', 'image/png', 'image/webp'],
-        'image_max_side_px' => 1920,
-        'upload_lease_seconds' => 300,
-        'max_execution_seconds' => 120,
-
-        // Admin login (A2)
-        'admin_max_failed_attempts' => 5,
-        'admin_lock_seconds' => 600,
-
-        // Slideshow protocol (S9, ARCHITECTURE.md section 7)
-        'poll_seconds' => 5,
-        'glide_seconds' => 1.0,
-        'timing_tolerance_seconds' => 0.25,
-        'lookahead_items' => 8,
-
-        // Cleanup (R4, V10)
-        'cleanup_interval_seconds' => 3600,
-        'empty_profile_grace_seconds' => 3600,
-        'display_idle_seconds' => 3600,
-        'pending_deletion_batch_size' => 50,
-    ];
+    $values = [];
+    foreach (preg_split('/\R/', $text) as $line) {
+        $line = trim($line);
+        if ($line === '' || $line[0] === '#') {
+            continue;
+        }
+        $pos = strpos($line, '=');
+        if ($pos === false) {
+            continue;
+        }
+        $key = trim(substr($line, 0, $pos));
+        $val = trim(substr($line, $pos + 1));
+        if (preg_match('/^[A-Z][A-Z0-9_]*$/', $key) !== 1) {
+            continue;
+        }
+        $len = strlen($val);
+        if ($len >= 2 && (($val[0] === '"' && $val[$len - 1] === '"') || ($val[0] === "'" && $val[$len - 1] === "'"))) {
+            $val = substr($val, 1, -1);
+        }
+        $values[$key] = $val;
+    }
+    return $values;
 }
 
-/**
- * Starting values for the admin-editable settings. They match the seed in sql/schema.sql.
- * Values are strings because the settings table stores strings.
- */
-function settings_defaults(): array
-{
-    return [
-        'slideshow_mode' => 'A',
-        'still_seconds' => '4',
-        'retention_days' => '7',
-        'effects_level' => 'auto',
-    ];
-}
-
-/**
- * Allowed values for the admin-editable settings (S4, R2, F2).
- */
-function settings_limits(): array
-{
-    return [
-        'slideshow_mode' => ['A', 'B', 'C'],
-        'still_seconds' => ['min' => 3, 'max' => 10],
-        'retention_days' => ['min' => 1, 'max' => 30],
-        'effects_level' => ['auto', 'full', 'light'],
-    ];
-}
-
-/**
- * True when a .env value is still the placeholder text from .env.example.
- */
-function is_placeholder(string $value): bool
+function is_placeholder_value(string $value): bool
 {
     return stripos($value, 'replace-with') === 0 || stripos($value, 'YOUR-COMPUTER-IP') !== false;
 }
 
-/**
- * Reads a .env file, checks every value and returns the configuration array.
- * Throws a RuntimeException that lists every problem found.
- */
-function build_config(string $envPath): array
+function is_absolute_path(string $path): bool
 {
-    $env = load_env_file($envPath);
+    if ($path === '') {
+        return false;
+    }
+    if ($path[0] === '/' || $path[0] === '\\') {
+        return true;
+    }
+    return preg_match('/^[A-Za-z]:[\/\\\\]/', $path) === 1;
+}
 
-    $required = ['APP_URL', 'APP_KEY', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASS', 'ADMIN_PASSWORD'];
+function app_config(): array
+{
+    static $cached = null;
+    if ($cached !== null) {
+        return $cached;
+    }
+
+    $envPath = app_root() . '/.env';
+    if (!is_file($envPath) || !is_readable($envPath)) {
+        throw new RuntimeException('Missing .env file. Copy .env.example to .env and fill in your settings.');
+    }
+    $raw = file_get_contents($envPath);
+    if ($raw === false) {
+        throw new RuntimeException('Could not read .env file.');
+    }
+    $env = parse_env($raw);
+
+    $required = ['APP_URL', 'APP_KEY', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'ADMIN_USERNAME', 'ADMIN_PASSWORD', 'STORAGE_PATH'];
     $problems = [];
-
     foreach ($required as $key) {
-        if (!array_key_exists($key, $env)) {
-            $problems[] = "$key is missing.";
-        }
-    }
-    if ($problems !== []) {
-        throw new RuntimeException("The .env file is incomplete:\n- " . implode("\n- ", $problems));
-    }
-
-    $flagged = [];
-    foreach ($required as $key) {
-        if (is_placeholder($env[$key])) {
-            $problems[] = "$key is still a placeholder. Replace it with a real value.";
-            $flagged[$key] = true;
+        $val = $env[$key] ?? '';
+        if ($val === '' || is_placeholder_value($val)) {
+            $problems[] = "$key is missing or still has a placeholder value.";
         }
     }
 
-    if (!isset($flagged['APP_URL']) && preg_match('#^https?://[^\s/]+#i', $env['APP_URL']) !== 1) {
-        $problems[] = 'APP_URL must start with http:// or https:// followed by an address.';
+    // DB_PASS may legitimately be empty on default XAMPP (root with no password)
+    if (!array_key_exists('DB_PASS', $env)) {
+        $problems[] = 'DB_PASS key is missing in .env (leave empty if root has no password).';
+    } elseif (is_placeholder_value($env['DB_PASS'])) {
+        $problems[] = 'DB_PASS still has a placeholder value.';
     }
-    if (!isset($flagged['APP_KEY']) && preg_match('/^[0-9a-f]{64}$/', $env['APP_KEY']) !== 1) {
-        $problems[] = 'APP_KEY must be exactly 64 lowercase hexadecimal characters.';
+
+    $storagePath = rtrim(str_replace('\\', '/', $env['STORAGE_PATH'] ?? ''), '/');
+    if ($storagePath !== '' && !is_absolute_path($storagePath)) {
+        $problems[] = 'STORAGE_PATH must be an absolute path outside htdocs.';
     }
-    if ($env['DB_HOST'] === '') {
-        $problems[] = 'DB_HOST must not be empty.';
-    }
-    if (!ctype_digit($env['DB_PORT']) || (int) $env['DB_PORT'] < 1 || (int) $env['DB_PORT'] > 65535) {
-        $problems[] = 'DB_PORT must be a number between 1 and 65535.';
-    }
-    if (preg_match('/^[A-Za-z0-9_]+$/', $env['DB_NAME']) !== 1) {
-        $problems[] = 'DB_NAME may only contain letters, digits and underscores.';
-    }
-    if ($env['DB_USER'] === '') {
-        $problems[] = 'DB_USER must not be empty.';
-    }
-    if ($env['ADMIN_PASSWORD'] === '') {
-        $problems[] = 'ADMIN_PASSWORD must not be empty.';
+    $publicReal = str_replace('\\', '/', app_root() . '/public');
+    if ($storagePath !== '' && stripos($storagePath . '/', $publicReal . '/') === 0) {
+        $problems[] = 'STORAGE_PATH must be outside public/ (outside htdocs).';
     }
 
     if ($problems !== []) {
-        throw new RuntimeException("The .env file has problems:\n- " . implode("\n- ", $problems));
+        throw new RuntimeException("Configuration error:\n- " . implode("\n- ", $problems));
     }
 
-    return [
+    // Keep PHP errors out of browser output; log to private storage folder
+    ini_set('display_errors', '0');
+    ini_set('log_errors', '1');
+    $logDir = $storagePath . '/logs';
+    if (!is_dir($logDir)) {
+        @mkdir($logDir, 0750, true);
+    }
+    if (is_dir($logDir) && is_writable($logDir)) {
+        ini_set('error_log', $logDir . '/php_errors.log');
+    }
+
+    $cached = [
         'app_url' => rtrim($env['APP_URL'], '/'),
         'app_key' => $env['APP_KEY'],
+        'storage_path' => $storagePath,
+        'log_path' => $logDir . '/php_errors.log',
         'db' => [
             'host' => $env['DB_HOST'],
             'port' => (int) $env['DB_PORT'],
@@ -152,29 +123,11 @@ function build_config(string $envPath): array
             'user' => $env['DB_USER'],
             'pass' => $env['DB_PASS'],
         ],
-        'admin_password' => $env['ADMIN_PASSWORD'],
-        'rules' => fixed_rules(),
-        'defaults' => settings_defaults(),
-        'limits' => settings_limits(),
+        'admin' => [
+            'username' => $env['ADMIN_USERNAME'],
+            'password' => $env['ADMIN_PASSWORD'],
+        ],
     ];
-}
-
-/**
- * Returns the application configuration.
- * Without an argument it reads the project's .env file once and keeps the result.
- * With a path it reads that file instead and does not cache (used by the tests).
- */
-function app_config(?string $envPath = null): array
-{
-    static $cached = null;
-
-    if ($envPath !== null) {
-        return build_config($envPath);
-    }
-
-    if ($cached === null) {
-        $cached = build_config(app_root() . '/.env');
-    }
 
     return $cached;
 }

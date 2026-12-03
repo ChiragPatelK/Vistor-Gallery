@@ -2,13 +2,9 @@
 declare(strict_types=1);
 
 /**
- * Small helpers shared by every page: output escaping, redirects, the session,
- * flash messages and CSRF protection.
+ * Shared helpers: HTML escaping, redirects, session bootstrap, flashes, JSON responses, SQL splitting.
  */
 
-/**
- * Escapes text for safe output inside HTML.
- */
 function e(?string $text): string
 {
     return htmlspecialchars((string) $text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
@@ -25,60 +21,61 @@ function is_post(): bool
     return ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
 }
 
-/**
- * Reads a text field from $_POST or $_GET style arrays. Anything that is not a string becomes ''.
- */
 function input_string(array $source, string $key): string
 {
     $value = $source[$key] ?? '';
     return is_string($value) ? $value : '';
 }
 
+function app_url(string $path = ''): string
+{
+    $base = app_config()['app_url'];
+    return $path === '' ? $base : $base . '/' . ltrim($path, '/');
+}
+
 function json_response(array $data, int $status = 200): never
 {
+    try {
+        $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    } catch (Throwable $e) {
+        $status = 500;
+        $json = '{"ok":false,"error":"JSON encoding error."}';
+    }
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    echo $json;
     exit;
 }
 
-/**
- * Turns a number of seconds into a friendly wait time such as "3 minutes".
- */
-function describe_wait(int $seconds): string
+function send_security_headers(): void
 {
-    if ($seconds < 60) {
-        return 'less than a minute';
-    }
-
-    $minutes = (int) ceil($seconds / 60);
-    return $minutes === 1 ? '1 minute' : $minutes . ' minutes';
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: SAMEORIGIN');
+    header('Referrer-Policy: same-origin');
+    header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
 }
 
-/**
- * Starts the PHP session with safe cookie settings.
- */
 function start_app_session(): void
 {
     if (session_status() === PHP_SESSION_ACTIVE) {
         return;
     }
 
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+
     ini_set('session.use_strict_mode', '1');
-    session_name('vps_session');
+    session_name('mw_session');
     session_set_cookie_params([
         'lifetime' => 0,
         'path' => '/',
         'httponly' => true,
         'samesite' => 'Lax',
-        'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+        'secure' => $isHttps,
     ]);
     session_start();
 }
 
-/**
- * Queues a message that is shown once on the next page. Type: success, error or info.
- */
 function flash(string $type, string $text): void
 {
     $_SESSION['flash'][] = ['type' => $type, 'text' => $text];
@@ -91,32 +88,32 @@ function take_flashes(): array
     return is_array($messages) ? $messages : [];
 }
 
-function csrf_token(): string
+function describe_wait(int $seconds): string
 {
-    if (empty($_SESSION['csrf']) || !is_string($_SESSION['csrf'])) {
-        $_SESSION['csrf'] = bin2hex(random_bytes(32));
+    if ($seconds < 60) {
+        return 'less than a minute';
     }
-    return $_SESSION['csrf'];
+    $minutes = (int) ceil($seconds / 60);
+    return $minutes === 1 ? '1 minute' : $minutes . ' minutes';
 }
 
-function csrf_field(): string
+function split_sql_statements(string $sql): array
 {
-    return '<input type="hidden" name="csrf" value="' . e(csrf_token()) . '">';
-}
-
-function csrf_valid(): bool
-{
-    $sent = $_POST['csrf'] ?? '';
-    return is_string($sent) && $sent !== '' && hash_equals(csrf_token(), $sent);
-}
-
-/**
- * Stops the request with a short message when the CSRF token is missing or wrong.
- */
-function require_csrf(): void
-{
-    if (!csrf_valid()) {
-        http_response_code(400);
-        exit('Your session expired. Please go back, reload the page and try again.');
+    $lines = [];
+    foreach (preg_split('/\R/', $sql) as $line) {
+        if (str_starts_with(trim($line), '--')) {
+            continue;
+        }
+        $lines[] = $line;
     }
+
+    $clean = implode("\n", $lines);
+    $statements = [];
+    foreach (preg_split('/;\s*(?:\R|$)/', $clean) as $part) {
+        $part = trim($part);
+        if ($part !== '') {
+            $statements[] = $part;
+        }
+    }
+    return $statements;
 }
