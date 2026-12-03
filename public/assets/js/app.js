@@ -1,34 +1,33 @@
-/*
-  Shared behaviour for every visitor page (plain JavaScript, no libraries):
-  - the mobile menu button
-  - dismissing notices
-  - asking for confirmation before forms marked with data-confirm
-*/
+/* Shared UI helpers (copy-to-clipboard buttons, confirmation prompts). */
 (function () {
   'use strict';
 
-  var toggle = document.querySelector('.nav-toggle');
-  var nav = document.getElementById('site-nav');
-
-  if (toggle && nav) {
-    toggle.addEventListener('click', function () {
-      var open = nav.classList.toggle('open');
-      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    });
-  }
-
-  document.addEventListener('click', function (event) {
-    var button = event.target.closest('.notice-close');
-    if (button && button.parentNode) {
-      button.parentNode.remove();
+  document.addEventListener('click', function (e) {
+    var copyBtn = e.target.closest('[data-copy-target]');
+    if (copyBtn) {
+      var targetId = copyBtn.getAttribute('data-copy-target');
+      var input = document.getElementById(targetId);
+      if (input) {
+        input.select();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(input.value).catch(function () {});
+        } else {
+          document.execCommand('copy');
+        }
+        var orig = copyBtn.textContent;
+        copyBtn.textContent = 'Copied!';
+        setTimeout(function () {
+          copyBtn.textContent = orig;
+        }, 1500);
+      }
+      return;
     }
-  });
 
-  document.addEventListener('submit', function (event) {
-    var form = event.target;
-    if (form && form.dataset && form.dataset.confirm) {
-      if (!window.confirm(form.dataset.confirm)) {
-        event.preventDefault();
+    var confirmTarget = e.target.closest('[data-confirm]');
+    if (confirmTarget) {
+      var msg = confirmTarget.getAttribute('data-confirm') || 'Are you sure?';
+      if (!window.confirm(msg)) {
+        e.preventDefault();
       }
     }
   });
