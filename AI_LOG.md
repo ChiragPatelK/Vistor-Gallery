@@ -133,3 +133,31 @@ Entries 1 to 8 come from the planning phase, before any code was written. Entrie
 **How I noticed:** The test's own diff output showed `100.0` expected against `100` actual, for a value that had only gone through `issue_token()` and `verify_token()` (which encode and decode as JSON).
 
 **Fix:** This is not a bug in `issue_token()` or `verify_token()`: JSON has one number type, so a whole-number float and an int are indistinguishable after a round trip, and PHP's `json_decode()` reasonably returns an int for a whole number. The test field was changed to a fractional value (`100.5`), which does round-trip exactly, instead of weakening the token code to preserve a distinction JSON itself does not keep.
+
+---
+
+## Entries from this v2 rebuild
+
+### 11. Phased migration plan (v1 -> v2 "MemoryWall Live")
+
+**Prompt:** Asked the AI to audit the existing repository, write `docs/MIGRATION_PLAN.md` without modifying code, and clarify ambiguities before starting Phase 1.
+
+**AI output:** Audited the duplicate `app/` MVC and procedural `src/` layers, identified security/hygiene issues (`public/uploads/`, weak PIN auth, ~860-line `src/display.php`, `Downloads - Shortcut.lnk`), and produced `docs/MIGRATION_PLAN.md` with 5 clarifying questions.
+
+---
+
+### 12. AI was wrong: mismatched demo password hash comment in `sql/seed_demo.sql`
+
+**Prompt:** Phase 1 foundation setup including `sql/seed_demo.sql` with 2 demo visitors.
+
+**What was wrong:** The AI wrote a bcrypt hash (`$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi`) in `sql/seed_demo.sql` while writing a header comment claiming the demo password was `DemoPass123!`.
+
+**How I noticed:** The AI caught the mismatch during self-review of the standard Laravel test hash, which hashes the string `password`, not `DemoPass123!`.
+
+**Fix:** Updated the header comment in `sql/seed_demo.sql` (and `README.md`) to state the actual password (`password`) so demo login instructions are accurate.
+
+---
+
+### 13. Environment note: PHP CLI outside sandbox
+
+**Observation:** Running `C:\xampp\php\php.exe` from the AI's sandboxed terminal returned `Access is denied`, so automated CLI tests (`tests/run_all.php`, `bin/install.php`) and browser checks were documented for local execution on XAMPP rather than falsely reported as executed.
