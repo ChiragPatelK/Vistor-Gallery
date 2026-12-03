@@ -1,208 +1,195 @@
-/*
-  Upload page behaviour (plain JavaScript, no libraries).
-  - shows a preview of the chosen photos
-  - checks type, size and count for quick feedback (the server checks everything again)
-  - sends the upload in the background and shows a progress bar
-  Without JavaScript the form still works as a normal form post.
-*/
+/* Upload page UI: tabs, drag-and-drop, thumbnail previews, client validation, XHR progress. */
 (function () {
   'use strict';
+
+  // Tab switching
+  var tabButtons = document.querySelectorAll('.tab-btn');
+  var tabPanels = document.querySelectorAll('.tab-panel');
+  tabButtons.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var targetId = btn.getAttribute('data-tab');
+      tabButtons.forEach(function (b) {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
+      tabPanels.forEach(function (p) {
+        p.classList.remove('active');
+      });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      var panel = document.getElementById(targetId);
+      if (panel) {
+        panel.classList.add('active');
+      }
+    });
+  });
 
   var form = document.getElementById('upload-form');
   if (!form) {
     return;
   }
 
-  var input = form.querySelector('input[type="file"]');
-  var list = document.getElementById('selected-files');
-  var messages = document.getElementById('upload-messages');
-  var progress = document.getElementById('upload-progress');
-  var bar = progress.querySelector('.progress-bar');
-  var progressText = progress.querySelector('.progress-text');
-  var submit = form.querySelector('button[type="submit"]');
+  var maxFiles = parseInt(form.getAttribute('data-max-files') || '5', 10);
+  var maxBytes = parseInt(form.getAttribute('data-max-bytes') || '5242880', 10);
+  var fileInput = document.getElementById('photo-input');
+  var dropZone = document.getElementById('drop-zone');
+  var previewGrid = document.getElementById('preview-grid');
+  var errorBox = document.getElementById('upload-error');
+  var progressWrap = document.getElementById('upload-progress-wrap');
+  var progressBar = document.getElementById('upload-progress-bar');
+  var progressText = document.getElementById('upload-progress-text');
+  var submitBtn = document.getElementById('upload-submit');
+  var consentBox = document.getElementById('upload-consent');
 
-  var maxFiles = parseInt(form.dataset.maxFiles, 10);
-  var maxBytes = parseInt(form.dataset.maxBytes, 10);
-  var room = parseInt(form.dataset.room, 10);
-  var allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-  var previewUrls = [];
-  var sending = false;
+  var selectedFiles = [];
 
-  function formatSize(bytes) {
-    if (bytes >= 1024 * 1024) {
-      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  function showError(msg) {
+    if (!msg) {
+      errorBox.classList.add('hidden');
+      errorBox.textContent = '';
+    } else {
+      errorBox.textContent = msg;
+      errorBox.classList.remove('hidden');
     }
-    return Math.max(1, Math.round(bytes / 1024)) + ' KB';
   }
 
-  function showMessage(type, lines) {
-    messages.textContent = '';
-    if (!lines || lines.length === 0) {
-      return;
-    }
-
-    var box = document.createElement('div');
-    box.className = 'notice notice-' + type;
-    box.setAttribute('role', type === 'error' ? 'alert' : 'status');
-
-    var content = document.createElement('div');
-    lines.forEach(function (line) {
-      var paragraph = document.createElement('p');
-      paragraph.style.margin = '0 0 0.25rem';
-      paragraph.textContent = line;
-      content.appendChild(paragraph);
-    });
-
-    box.appendChild(content);
-    messages.appendChild(box);
-  }
-
-  function problemFor(file) {
-    if (allowedTypes.indexOf(file.type) === -1) {
-      return 'Not a JPG, PNG or WebP image';
-    }
-    if (file.size > maxBytes) {
-      return 'Larger than ' + formatSize(maxBytes);
-    }
-    return '';
-  }
-
-  function clearPreviews() {
-    previewUrls.forEach(function (url) {
-      URL.revokeObjectURL(url);
-    });
-    previewUrls = [];
-    list.textContent = '';
-  }
-
-  function summaryProblems(files) {
-    var problems = [];
-    if (files.length > maxFiles) {
-      problems.push('You can upload at most ' + maxFiles + ' photos at a time.');
-    }
-    if (files.length > room) {
-      problems.push('You only have room for ' + room + ' more photo' + (room === 1 ? '' : 's') + '.');
-    }
-    return problems;
-  }
-
-  function renderSelection() {
-    clearPreviews();
-    var files = Array.prototype.slice.call(input.files || []);
-    var anyProblem = false;
-
-    files.forEach(function (file) {
-      var item = document.createElement('li');
-      item.className = 'file-item';
-
-      var problem = problemFor(file);
-      if (problem) {
-        item.classList.add('has-problem');
-        anyProblem = true;
-      } else {
-        var image = document.createElement('img');
-        var url = URL.createObjectURL(file);
-        previewUrls.push(url);
-        image.src = url;
-        image.alt = '';
-        item.appendChild(image);
+  function addFiles(fileList) {
+    showError('');
+    var incoming = Array.prototype.slice.call(fileList || []);
+    for (var i = 0; i < incoming.length; i++) {
+      var f = incoming[i];
+      if (selectedFiles.length >= maxFiles) {
+        showError('You can select at most ' + maxFiles + ' photos at once.');
+        break;
       }
-
-      var name = document.createElement('span');
-      name.className = 'file-name';
-      name.textContent = file.name + ' (' + formatSize(file.size) + ')';
-      item.appendChild(name);
-
-      if (problem) {
-        var note = document.createElement('span');
-        note.className = 'file-problem';
-        note.textContent = problem;
-        item.appendChild(note);
+      if (f.size > maxBytes) {
+        showError(f.name + ' is larger than 5 MB.');
+        continue;
       }
-
-      list.appendChild(item);
-    });
-
-    var summary = summaryProblems(files);
-    if (summary.length > 0) {
-      anyProblem = true;
+      if (!/^image\/(jpeg|png|webp)$/i.test(f.type)) {
+        showError(f.name + ' is not a JPG, PNG, or WebP image.');
+        continue;
+      }
+      selectedFiles.push(f);
     }
-
-    showMessage('error', summary);
-    return !anyProblem;
+    renderPreviews();
   }
 
-  input.addEventListener('change', renderSelection);
+  function renderPreviews() {
+    previewGrid.innerHTML = '';
+    selectedFiles.forEach(function (file, index) {
+      var item = document.createElement('div');
+      item.className = 'preview-item';
 
-  form.addEventListener('submit', function (event) {
-    if (sending) {
-      event.preventDefault();
+      var img = document.createElement('img');
+      img.alt = file.name;
+      var reader = new FileReader();
+      reader.onload = function (ev) {
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+
+      var removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'preview-remove';
+      removeBtn.setAttribute('aria-label', 'Remove ' + file.name);
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', function () {
+        selectedFiles.splice(index, 1);
+        renderPreviews();
+      });
+
+      item.appendChild(img);
+      item.appendChild(removeBtn);
+      previewGrid.appendChild(item);
+    });
+  }
+
+  fileInput.addEventListener('change', function () {
+    addFiles(fileInput.files);
+    fileInput.value = '';
+  });
+
+  ['dragenter', 'dragover'].forEach(function (evtName) {
+    dropZone.addEventListener(evtName, function (e) {
+      e.preventDefault();
+      dropZone.classList.add('drag-over');
+    });
+  });
+
+  ['dragleave', 'drop'].forEach(function (evtName) {
+    dropZone.addEventListener(evtName, function (e) {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+    });
+  });
+
+  dropZone.addEventListener('drop', function (e) {
+    if (e.dataTransfer && e.dataTransfer.files) {
+      addFiles(e.dataTransfer.files);
+    }
+  });
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    showError('');
+
+    if (selectedFiles.length === 0) {
+      showError('Please choose at least one photo.');
+      return;
+    }
+    if (!consentBox.checked) {
+      showError('Please tick the consent checkbox first.');
       return;
     }
 
-    // Quick checks first. If they fail, stop here and let the person fix the selection.
-    if (!renderSelection()) {
-      event.preventDefault();
-      return;
-    }
-
-    // Without these browser features, fall back to the normal form post.
-    if (!window.FormData || !window.XMLHttpRequest) {
-      return;
-    }
-
-    event.preventDefault();
-    sending = true;
-    submit.disabled = true;
-    showMessage('info', []);
-    progress.hidden = false;
-    bar.style.width = '0%';
-    bar.setAttribute('aria-valuenow', '0');
-    progressText.textContent = 'Uploading…';
-
-    var request = new XMLHttpRequest();
-    request.open('POST', 'upload.php');
-    request.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-
-    request.upload.addEventListener('progress', function (progressEvent) {
-      if (progressEvent.lengthComputable) {
-        var percent = Math.round((progressEvent.loaded / progressEvent.total) * 100);
-        bar.style.width = percent + '%';
-        bar.setAttribute('aria-valuenow', String(percent));
-        progressText.textContent = percent < 100 ? 'Uploading… ' + percent + '%' : 'Processing your photos…';
-      }
+    var formData = new FormData(form);
+    formData.delete('photos[]');
+    selectedFiles.forEach(function (file) {
+      formData.append('photos[]', file, file.name);
     });
 
-    request.addEventListener('load', function () {
-      var data = null;
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Uploading...';
+    progressWrap.classList.remove('hidden');
+    progressBar.style.width = '0%';
+    progressText.textContent = 'Uploading... 0%';
+
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', form.action, true);
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+
+    xhr.upload.onprogress = function (ev) {
+      if (ev.lengthComputable) {
+        var pct = Math.round((ev.loaded / ev.total) * 100);
+        progressBar.style.width = pct + '%';
+        progressText.textContent = pct < 100 ? 'Uploading... ' + pct + '%' : 'Processing photos...';
+      }
+    };
+
+    xhr.onload = function () {
       try {
-        data = JSON.parse(request.responseText);
-      } catch (error) {
-        data = null;
+        var res = JSON.parse(xhr.responseText);
+        if (res.ok && res.redirect) {
+          window.location.href = res.redirect;
+          return;
+        }
+        showError(res.error || 'Upload failed.');
+      } catch (err) {
+        showError('Unexpected server response.');
       }
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Upload photos';
+      progressWrap.classList.add('hidden');
+    };
 
-      sending = false;
+    xhr.onerror = function () {
+      showError('Network error. Please try again.');
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Upload photos';
+      progressWrap.classList.add('hidden');
+    };
 
-      if (data && data.ok) {
-        bar.style.width = '100%';
-        progressText.textContent = 'Done!';
-        showMessage('success', [data.message]);
-        window.location.href = data.redirect || 'my-photos.php';
-        return;
-      }
-
-      progress.hidden = true;
-      submit.disabled = false;
-      showMessage('error', data && data.errors ? data.errors : ['Something went wrong. Please try again.']);
-    });
-
-    request.addEventListener('error', function () {
-      sending = false;
-      progress.hidden = true;
-      submit.disabled = false;
-      showMessage('error', ['The upload could not be sent. Check your connection and try again.']);
-    });
-
-    request.send(new FormData(form));
+    xhr.send(formData);
   });
 })();

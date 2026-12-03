@@ -1,115 +1,90 @@
 <?php
 declare(strict_types=1);
 
-require __DIR__ . '/../src/bootstrap.php';
+/**
+ * Visitor Step 3: Upload new photos (Tab A) to an event.
+ * Supports both standard POST and XHR/AJAX POST for progress display.
+ */
 
-$visitor = require_visitor($pdo);
-$days = retention_days($pdo);
-$errors = [];
+require_once __DIR__ . '/../src/bootstrap.php';
+
+$token = input_string($_GET, 't');
+if ($token === '' && is_post()) {
+    $token = input_string($_POST, 't');
+}
+
+$event = $token !== '' ? Events::findByQrToken($pdo, $token) : null;
+if ($event === null) {
+    http_response_code(404);
+    $pageTitle = 'Event Not Found · MemoryWall Live';
+    require __DIR__ . '/../views/partials/header.php';
+    echo '<section class="card auth-card"><h1>Event not found</h1><p class="muted">Please scan the event QR code again.</p><p><a class="btn btn-secondary" href="' . e(app_url('index.php')) . '">Go to Home</a></p></section>';
+    require __DIR__ . '/../views/partials/footer.php';
+    exit;
+}
+
+$visitor = Auth::requireVisitor($pdo, 't=' . urlencode($event['qr_token']));
+$isAjax = strtolower($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'xmlhttprequest';
+
+if ($event['status'] !== 'live' || (int) $event['uploads_enabled'] !== 1) {
+    if ($isAjax) {
+        json_response(['ok' => false, 'error' => 'Uploads are closed for this event.'], 403);
+    }
+    redirect(app_url('event.php?t=' . urlencode($event['qr_token'])));
+}
+
+$existingCount = Photos::countVisitorPhotosInEvent($pdo, (int) $visitor['id'], (int) $event['id']);
+$maxAllowed = (int) $event['max_photos_per_visitor'];
+$remainingSlots = max(0, $maxAllowed - $existingCount);
+$error = null;
 
 if (is_post()) {
-    $wantsJson = ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest';
+    Csrf::requireValid();
+    $action = input_string($_POST, 'action');
+    $redirectUrl = app_url('my-photos.php?t=' . urlencode($event['qr_token']));
 
-    // When the request is bigger than post_max_size, PHP drops $_POST and $_FILES completely.
-    $tooBig = empty($_POST) && empty($_FILES) && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 0;
-
-    if ($tooBig) {
-        $errors[] = 'That upload was too big for the server. Please choose fewer or smaller photos.';
-    } elseif (!csrf_valid()) {
-        $errors[] = 'Your session expired. Please reload the page and try again.';
+    if ($action === 'reuse') {
+        $photoIds = is_array($_POST['photo_ids'] ?? null) ? $_POST['photo_ids'] : [];
+        $consentChecked = isset($_POST['consent']) && $_POST['consent'] === '1';
+        $res = Consent::reuseInEvent($pdo, $event, (int) $visitor['id'], $photoIds, $consentChecked);
+        if ($res['ok']) {
+            $msg = $res['count'] === 1
+                ? '1 earlier photo added to the screen queue!'
+                : $res['count'] . ' earlier photos added to the screen queue!';
+            flash('success', $msg);
+            redirect($redirectUrl);
+        }
+        $error = $res['error'];
+        $activeTab = 'tab-reuse';
     } else {
-        $files = normalize_files($_FILES['photos'] ?? null, true);
-        $consent = input_string($_POST, 'consent') === '1';
-        $result = store_upload($pdo, $visitor['id'], $files, $consent, $rules);
+        $requestId = input_string($_POST, 'request_id');
+        $consentChecked = isset($_POST['consent']) && $_POST['consent'] === '1';
+        $files = $_FILES['photos'] ?? [];
+
+        $result = Uploads::handleBatch($pdo, $event, (int) $visitor['id'], $requestId, $consentChecked, is_array($files) ? $files : []);
 
         if ($result['ok']) {
-            $count = $result['count'];
-            $message = $count === 1
-                ? 'Your photo was uploaded. It will appear on the screen soon.'
-                : "Your $count photos were uploaded. They will appear on the screen soon.";
-
-            if ($wantsJson) {
-                json_response(['ok' => true, 'message' => $message, 'redirect' => 'my-photos.php']);
+            $msg = $result['count'] === 1
+                ? '1 photo uploaded and added to the screen queue!'
+                : $result['count'] . ' photos uploaded and added to the screen queue!';
+            flash('success', $msg);
+            if ($isAjax) {
+                json_response(['ok' => true, 'redirect' => $redirectUrl, 'count' => $result['count']]);
             }
-
-            flash('success', $message);
-            redirect('my-photos.php');
+            redirect($redirectUrl);
         }
 
-        $errors = $result['errors'];
-    }
-
-    if ($wantsJson) {
-        json_response(['ok' => false, 'errors' => $errors], 422);
+        $error = $result['error'];
+        if ($isAjax) {
+            json_response(['ok' => false, 'error' => $error], 422);
+        }
     }
 }
 
-$existing = visitor_photo_count($pdo, $visitor['id'], $days);
-$limit = (int) $rules['max_photos_per_visitor'];
-$room = max(0, $limit - $existing);
-$wait = upload_cooldown_remaining($pdo, $visitor['id'], $rules);
-$maxFiles = (int) $rules['max_files_per_upload'];
-$maxBytes = (int) $rules['max_file_bytes'];
-$maxMegabytes = (int) ($maxBytes / (1024 * 1024));
-$canUpload = $wait === 0 && $room > 0;
-
-page_header('Upload photos', $visitor, 'upload');
-?>
-<section class="narrow">
-  <h1>Upload your photos</h1>
-  <p class="lead">Choose up to <?= $maxFiles ?> photos (JPG, PNG or WebP, <?= $maxMegabytes ?> MB each).</p>
-
-  <div class="status-row">
-    <span class="badge"><?= $existing ?> of <?= $limit ?> photos used</span>
-<?php if ($wait > 0): ?>
-    <span class="badge badge-warn">You can upload again in <?= e(describe_wait($wait)) ?></span>
-<?php endif; ?>
-  </div>
-
-  <div id="upload-messages" aria-live="polite">
-<?php if ($errors !== []): ?>
-    <div class="notice notice-error" role="alert">
-      <ul class="plain-list">
-<?php foreach ($errors as $error): ?>
-        <li><?= e($error) ?></li>
-<?php endforeach; ?>
-      </ul>
-    </div>
-<?php endif; ?>
-  </div>
-
-<?php if ($room === 0): ?>
-  <div class="notice notice-info"><span>You already have <?= $limit ?> photos. Delete some on the <a href="my-photos.php">My photos</a> page to add more.</span></div>
-<?php endif; ?>
-
-  <form id="upload-form" class="card form" method="post" action="upload.php" enctype="multipart/form-data"
-        data-max-files="<?= $maxFiles ?>" data-max-bytes="<?= $maxBytes ?>" data-room="<?= $room ?>">
-    <?= csrf_field() ?>
-
-    <div class="field">
-      <label for="photos">Photos</label>
-      <input id="photos" name="photos[]" type="file" accept="image/jpeg,image/png,image/webp" multiple required<?= $canUpload ? '' : ' disabled' ?>>
-      <p class="hint">You can pick several photos at once.</p>
-    </div>
-
-    <ul id="selected-files" class="file-list" aria-label="Selected photos"></ul>
-
-    <fieldset class="consent-box">
-      <legend>Privacy and consent</legend>
-      <?= privacy_notice_html($days) ?>
-      <label class="checkbox">
-        <input type="checkbox" name="consent" value="1" required<?= $canUpload ? '' : ' disabled' ?>>
-        <span>I agree that my photos are shown publicly on the event screen.</span>
-      </label>
-    </fieldset>
-
-    <div id="upload-progress" class="progress" hidden>
-      <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
-      <p class="progress-text">Uploading…</p>
-    </div>
-
-    <button class="btn btn-primary btn-block" type="submit"<?= $canUpload ? '' : ' disabled' ?>>Upload photos</button>
-  </form>
-</section>
-<?php
-page_footer(['assets/js/app.js', 'assets/js/upload.js']);
+$activeTab = $activeTab ?? 'tab-upload';
+$earlierPhotos = Photos::listEarlierForVisitor($pdo, (int) $visitor['id'], (int) $event['id']);
+$requestId = Uploads::newRequestId();
+$pageTitle = 'Share Photos · ' . $event['title'];
+require __DIR__ . '/../views/partials/header.php';
+require __DIR__ . '/../views/visitor/upload.php';
+require __DIR__ . '/../views/partials/footer.php';

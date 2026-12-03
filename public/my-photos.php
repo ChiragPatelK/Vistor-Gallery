@@ -1,98 +1,52 @@
 <?php
 declare(strict_types=1);
 
-require __DIR__ . '/../src/bootstrap.php';
+/**
+ * Visitor's photos at this event: view status chips and withdraw / re-grant consent.
+ */
 
-$visitor = require_visitor($pdo);
-$days = retention_days($pdo);
+require_once __DIR__ . '/../src/bootstrap.php';
 
-if (is_post()) {
-    require_csrf();
-    $action = input_string($_POST, 'action');
-
-    if ($action === 'delete') {
-        $photoId = (int) input_string($_POST, 'photo_id');
-        // The visitor id comes from the session, never from the form, so only own photos can be deleted (V12).
-        $deleted = $photoId > 0 ? delete_own_photos($pdo, $visitor['id'], [$photoId]) : 0;
-
-        if ($deleted > 0) {
-            flash('success', 'The photo was deleted.');
-        } else {
-            flash('error', 'That photo could not be found.');
-        }
-    } elseif ($action === 'rename') {
-        $result = update_display_name($pdo, $visitor['id'], input_string($_POST, 'display_name'), $rules);
-
-        if ($result['ok']) {
-            flash('success', 'Your display name was updated.');
-        } else {
-            flash('error', (string) $result['error']);
-        }
-    }
-
-    redirect('my-photos.php');
+$token = input_string($_GET, 't');
+if ($token === '' && is_post()) {
+    $token = input_string($_POST, 't');
 }
 
-$photos = list_visitor_photos($pdo, $visitor['id'], $days);
-$limit = (int) $rules['max_photos_per_visitor'];
-$wait = upload_cooldown_remaining($pdo, $visitor['id'], $rules);
+$event = $token !== '' ? Events::findByQrToken($pdo, $token) : null;
+if ($event === null) {
+    http_response_code(404);
+    $pageTitle = 'Event Not Found · MemoryWall Live';
+    require __DIR__ . '/../views/partials/header.php';
+    echo '<section class="card auth-card"><h1>Event not found</h1><p class="muted">Please scan the event QR code again.</p><p><a class="btn btn-secondary" href="' . e(app_url('index.php')) . '">Go to Home</a></p></section>';
+    require __DIR__ . '/../views/partials/footer.php';
+    exit;
+}
 
-page_header('My photos', $visitor, 'photos');
-?>
-<section>
-  <div class="page-title">
-    <div>
-      <h1>My photos</h1>
-      <p class="lead"><?= count($photos) ?> of <?= $limit ?> photos on screen. Photos are removed automatically after <?= $days === 1 ? '1 day' : $days . ' days' ?>.</p>
-    </div>
-    <a class="btn btn-primary" href="upload.php">Upload more</a>
-  </div>
+$visitor = Auth::requireVisitor($pdo, 't=' . urlencode($event['qr_token']));
 
-<?php if ($wait > 0): ?>
-  <p class="muted">You can upload again in <?= e(describe_wait($wait)) ?>.</p>
-<?php endif; ?>
+if (is_post()) {
+    Csrf::requireValid();
+    $action = input_string($_POST, 'action');
+    $photoId = (int) ($_POST['photo_id'] ?? 0);
 
-<?php if ($photos === []): ?>
-  <div class="card empty">
-    <h2 class="card-title">No photos yet</h2>
-    <p class="muted">Photos you upload appear here. They are also shown on the event screen.</p>
-    <a class="btn btn-primary" href="upload.php">Upload your first photos</a>
-  </div>
-<?php else: ?>
-  <ul class="photo-grid">
-<?php foreach ($photos as $photo): ?>
-    <li class="photo-card">
-      <img src="uploads/<?= e($photo['file_name']) ?>" alt="One of your uploaded photos" loading="lazy">
-      <div class="photo-meta">
-<?php if ((int) $photo['is_hidden'] === 1): ?>
-        <span class="badge badge-warn">Hidden by admin</span>
-<?php endif; ?>
-        <span class="muted small"><?= (int) $photo['hours_left'] >= 48 ? 'Expires in ' . intdiv((int) $photo['hours_left'], 24) . ' days' : 'Expires in ' . (int) $photo['hours_left'] . ' hours' ?></span>
-        <form method="post" action="my-photos.php" data-confirm="Delete this photo? This cannot be undone.">
-          <?= csrf_field() ?>
-          <input type="hidden" name="action" value="delete">
-          <input type="hidden" name="photo_id" value="<?= (int) $photo['id'] ?>">
-          <button class="btn btn-danger btn-small" type="submit">Delete</button>
-        </form>
-      </div>
-    </li>
-<?php endforeach; ?>
-  </ul>
-<?php endif; ?>
-</section>
+    if ($action === 'withdraw') {
+        $res = Consent::withdraw($pdo, (int) $event['id'], $photoId, (int) $visitor['id']);
+        flash($res['ok'] ? 'info' : 'error', $res['ok'] ? 'Photo withdrawn from the screen.' : $res['error']);
+    } elseif ($action === 'grant') {
+        $res = Consent::grant($pdo, (int) $event['id'], $photoId, (int) $visitor['id']);
+        flash($res['ok'] ? 'success' : 'error', $res['ok'] ? 'Photo added back to the screen queue.' : $res['error']);
+    } elseif ($action === 'delete') {
+        $res = Photos::visitorDeletePhoto($pdo, $photoId, (int) $event['id'], (int) $visitor['id']);
+        flash($res['ok'] ? 'info' : 'error', $res['ok'] ? 'Photo deleted.' : $res['error']);
+    }
 
-<section class="card narrow-card">
-  <h2 class="card-title">Name shown on screen</h2>
-  <p class="muted">This is the only name other people see. Your sign-in name stays private.</p>
-  <form class="form inline-form" method="post" action="my-photos.php">
-    <?= csrf_field() ?>
-    <input type="hidden" name="action" value="rename">
-    <div class="field">
-      <label for="display_name">Display name</label>
-      <input id="display_name" name="display_name" type="text" required minlength="<?= (int) $rules['name_min_length'] ?>" maxlength="<?= (int) $rules['name_max_length'] ?>" value="<?= e($visitor['display_name']) ?>">
-    </div>
-    <button class="btn btn-secondary" type="submit">Save name</button>
-  </form>
-</section>
-<?php
-page_footer(['assets/js/app.js']);
+    redirect(app_url('my-photos.php?t=' . urlencode($event['qr_token'])));
+}
+
+$photos = Photos::listForVisitorInEvent($pdo, (int) $visitor['id'], (int) $event['id']);
+$canUploadMore = $event['status'] === 'live' && (int) $event['uploads_enabled'] === 1;
+
+$pageTitle = 'Your Photos · ' . $event['title'];
+require __DIR__ . '/../views/partials/header.php';
+require __DIR__ . '/../views/visitor/my-photos.php';
+require __DIR__ . '/../views/partials/footer.php';
