@@ -1,50 +1,53 @@
 <?php
 declare(strict_types=1);
 
-require __DIR__ . '/../src/bootstrap.php';
+/**
+ * Public landing page for MemoryWall Live.
+ */
 
-$visitor = current_visitor($pdo);
-$days = retention_days($pdo);
+require_once __DIR__ . '/../src/bootstrap.php';
 
-page_header('Welcome', $visitor, 'home');
+$liveEvents = $pdo->query(
+    'SELECT title, qr_token, starts_at
+     FROM events
+     WHERE status = "live"
+     ORDER BY created_at DESC
+     LIMIT 10'
+)->fetchAll();
+
+$pageTitle = 'MemoryWall Live · Event Photo Wall';
+require __DIR__ . '/../views/partials/header.php';
 ?>
-<section class="hero">
-  <p class="eyebrow">Event photo slideshow</p>
-  <h1>Share your photos on the big screen</h1>
-  <p class="lead">Add your photos from your phone and watch them appear on the event display in a few seconds.</p>
 
-<?php if ($visitor === null): ?>
-  <div class="actions">
-    <a class="btn btn-primary" href="register.php">I'm new</a>
-    <a class="btn btn-secondary" href="signin.php">I've been here before</a>
-  </div>
-<?php else: ?>
-  <p class="welcome">Welcome back, <strong><?= e($visitor['display_name']) ?></strong>.</p>
-  <div class="actions">
-    <a class="btn btn-primary" href="upload.php">Upload photos</a>
-    <a class="btn btn-secondary" href="my-photos.php">My photos</a>
-  </div>
-<?php endif; ?>
+<section class="card hero-card">
+  <h1>MemoryWall Live</h1>
+  <p class="muted">Share your event photos from your phone and watch them appear live on the big screen.</p>
 </section>
 
 <section class="card">
-  <h2 class="card-title">Before you start</h2>
-  <?= privacy_notice_html($days) ?>
+  <h2>Live Events</h2>
+  <?php if ($liveEvents === []): ?>
+    <div class="empty-state">
+      <p>No live events right now.</p>
+      <p class="muted">If you are the host, sign in to the <a href="<?= e(app_url('admin/login.php')) ?>">Admin Dashboard</a> to create or start an event.</p>
+    </div>
+  <?php else: ?>
+    <div class="event-list">
+      <?php foreach ($liveEvents as $ev): ?>
+        <div class="event-list-item">
+          <div>
+            <strong><?= e($ev['title']) ?></strong>
+            <?php if (!empty($ev['starts_at'])): ?>
+              <div class="muted small-label"><?= e($ev['starts_at']) ?> UTC</div>
+            <?php endif; ?>
+          </div>
+          <a class="btn btn-primary btn-sm" href="<?= e(app_url('event.php?t=' . urlencode($ev['qr_token']))) ?>">
+            Join Event
+          </a>
+        </div>
+      <?php endforeach; ?>
+    </div>
+  <?php endif; ?>
 </section>
 
-<section class="grid-3">
-  <div class="card">
-    <h3 class="card-title">1. Register</h3>
-    <p class="muted">Pick a private sign-in name and a 4-digit PIN. You choose the name that appears on screen.</p>
-  </div>
-  <div class="card">
-    <h3 class="card-title">2. Upload</h3>
-    <p class="muted">Choose up to <?= (int) $rules['max_files_per_upload'] ?> photos at a time, up to <?= (int) ($rules['max_file_bytes'] / (1024 * 1024)) ?> MB each.</p>
-  </div>
-  <div class="card">
-    <h3 class="card-title">3. Watch</h3>
-    <p class="muted">Your photos join the slideshow. Come back any time with your name and PIN.</p>
-  </div>
-</section>
-<?php
-page_footer(['assets/js/app.js']);
+<?php require __DIR__ . '/../views/partials/footer.php'; ?>
